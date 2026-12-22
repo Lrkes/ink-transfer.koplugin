@@ -131,10 +131,18 @@ func TestAria2ArgsIncludeDHTBootstrap(t *testing.T) {
 	r := &Receiver{stateDir: "/tmp/state", ca: "/tmp/ca.crt"}
 	args := r.aria2Args("/tmp/out")
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "--disable-ipv6=true") {
-		t.Fatalf("expected --disable-ipv6=true in aria2 args, got: %s", joined)
-	}
-	if !strings.Contains(joined, "--dht-entry-point=router.bittorrent.com:6881") {
-		t.Fatalf("expected IPv4 DHT bootstrap entry point in aria2 args, got: %s", joined)
+	for _, want := range []string{
+		"--disable-ipv6=true",
+		"--dht-entry-point=router.bittorrent.com:6881",
+		"--bt-max-peers=55",
+		"--bt-request-peer-speed-limit=512K",
+		"--max-overall-upload-limit=128K",
+		"--max-connection-per-server=8",
+		"--split=8",
+		"--disk-cache=16M",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %s in aria2 args, got: %s", want, joined)
+		}
 	}
 }
