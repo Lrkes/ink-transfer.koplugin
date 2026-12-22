@@ -661,8 +661,50 @@ func (r *Receiver) handle(w http.ResponseWriter, q *http.Request) {
 }
 
 var page = template.Must(template.New("page").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ink Transfer</title><style>
-:root{color-scheme:light dark;font:16px system-ui}body{max-width:34rem;margin:2rem auto;padding:0 1rem}h1{font-size:1.55rem}label{display:block;margin:1.1rem 0 .4rem}textarea,input,button{box-sizing:border-box;font:inherit;width:100%;padding:.85rem;border:1px solid #999;border-radius:.5rem}textarea{resize:vertical;min-height:5.5rem}button{margin:1rem 0;font-weight:600;cursor:pointer}section{border:1px solid #999;border-radius:.5rem;padding:1rem;margin:1.2rem 0}small{display:block;line-height:1.5}.alert{font-weight:bold}.row{display:flex;justify-content:space-between;align-items:center;gap:.5rem}.live{font-size:.82rem;opacity:.8}progress{width:100%;height:.9rem;margin:.6rem 0}.stats{display:grid;grid-template-columns:1fr 1fr;gap:.35rem .8rem;font-size:.92rem;margin:.5rem 0}.stats div:empty{display:none}.meta{font-size:.88rem;opacity:.85;word-break:break-word;margin:.25rem 0}.log{font:12px/1.45 ui-monospace,monospace;margin:.7rem 0 0;padding:.5rem .65rem;border-top:1px solid #8884;white-space:pre-wrap;word-break:break-word;opacity:.88}.log:empty{display:none}
-</style></head><body><h1>Ink Transfer</h1>{{if .Alert}}<p class="alert" role="alert">{{.Alert}}</p>{{end}}{{if .Authorized}}<form method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><label for="link">Magnet link, info hash, or download URL</label><textarea id="link" name="link" required placeholder="Paste link here" spellcheck="false" autocapitalize="off"></textarea><label for="label">Audiobook name (optional)</label><input id="label" name="label" maxlength="64"><button type="submit" name="action" value="download">Download on Kindle</button></form><small>Use files you have permission to download. Destination: Audiobooks on the Kindle.</small><section aria-live="polite"><div class="row"><strong id="message">{{.State.Message}}</strong><span class="live" id="conn">Live</span></div><progress id="bar" max="100" {{if not .State.Active}}hidden{{end}}></progress><div class="stats"><div id="progress">{{.State.Progress}}</div><div id="speed">{{.State.Speed}}</div><div id="transferred">{{.State.Transferred}}</div><div id="eta">{{.State.ETA}}</div><div id="peers">{{.State.Peers}}</div><div id="elapsed"></div></div><div class="meta" id="filename">{{.State.Filename}}</div><div class="meta" id="folder">{{.State.Folder}}</div><div class="log" id="events"></div><form method="post" id="cancel" {{if not .State.Active}}hidden{{end}}><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="cancel">Stop download</button></form></section><script>
+:root{color-scheme:light dark;font:16px system-ui;--accent:#2563eb;--ok:#16a34a;--err:#dc2626;--border:#8886}body{max-width:34rem;margin:1.5rem auto;padding:0 1rem}h1{font-size:1.5rem;margin:.2rem 0 1rem}label{display:block;margin:1rem 0 .35rem;font-weight:500}.field-head{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem}.mini{width:auto;margin:0;padding:.2rem .55rem;font-size:.82rem;font-weight:500;border-radius:.35rem}textarea,input,button{box-sizing:border-box;font:inherit;width:100%;padding:.8rem;border:1px solid var(--border);border-radius:.5rem}textarea:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}textarea{resize:vertical;min-height:4.5rem}button{margin:.9rem 0;font-weight:600;cursor:pointer}button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}button.danger{border-color:var(--err);color:var(--err);background:transparent}button:disabled{opacity:.55;cursor:not-allowed}section{border:1px solid var(--border);border-radius:.6rem;padding:1rem;margin:1rem 0}section.phase-complete{border-color:var(--ok)}section.phase-error{border-color:var(--err)}small{display:block;line-height:1.45;opacity:.8}.alert{font-weight:600;color:var(--err)}.row{display:flex;justify-content:space-between;align-items:center;gap:.5rem}.live{font-size:.82rem;opacity:.85;white-space:nowrap}progress{width:100%;height:.85rem;margin:.6rem 0}progress::-webkit-progress-value{background:var(--accent)}progress::-moz-progress-bar{background:var(--accent)}.stats{display:grid;grid-template-columns:1fr 1fr;gap:.35rem .8rem;font-size:.92rem;margin:.5rem 0}.stats div:empty{display:none}.meta{font-size:.86rem;opacity:.85;word-break:break-word;margin:.25rem 0}.log{font:12px/1.45 ui-monospace,monospace;margin:.7rem 0 0;padding:.5rem .65rem;border-top:1px solid var(--border);white-space:pre-wrap;word-break:break-word;opacity:.88}.log:empty{display:none}.pin-input{font-size:1.5rem;letter-spacing:.35em;text-align:center}
+</style></head><body><h1>Ink Transfer</h1>{{if .Alert}}<p class="alert" role="alert">{{.Alert}}</p>{{end}}{{if .Authorized}}<section id="status-card" aria-live="polite"><div class="row"><strong id="message">{{.State.Message}}</strong><span class="live" id="conn">Live</span></div><progress id="bar" max="100" {{if not .State.Active}}hidden{{end}}></progress><div class="stats"><div id="progress">{{.State.Progress}}</div><div id="speed">{{.State.Speed}}</div><div id="transferred">{{.State.Transferred}}</div><div id="eta">{{.State.ETA}}</div><div id="peers">{{.State.Peers}}</div><div id="elapsed"></div></div><div class="meta" id="filename">{{.State.Filename}}</div><div class="meta" id="folder">{{.State.Folder}}</div><div class="log" id="events"></div><form method="post" id="cancel" {{if not .State.Active}}hidden{{end}}><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="danger" name="action" value="cancel">Stop download</button></form></section><form method="post" id="dl-form"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="download"><div class="field-head"><label for="link">Magnet link, info hash, or download URL</label><button type="button" class="mini" id="clear-btn" hidden>Clear</button></div><textarea id="link" name="link" required placeholder="Paste link or info hash, then press Enter" spellcheck="false" autocapitalize="off" enterkeyhint="go" {{if not .State.Active}}autofocus{{end}}></textarea><label for="label">Audiobook name (optional)</label><input id="label" name="label" maxlength="64" placeholder="Auto-filled from link if available" enterkeyhint="go"><button type="submit" id="submit-btn" class="primary" {{if .State.Active}}disabled{{end}}>Download on Kindle</button></form><small>Tip: press Enter to start. Destination: /Audiobooks on the Kindle. Use files you have permission to download.</small><script>
+const dlForm=document.getElementById('dl-form'),linkEl=document.getElementById('link'),labelEl=document.getElementById('label'),submitBtn=document.getElementById('submit-btn'),clearBtn=document.getElementById('clear-btn'),card=document.getElementById('status-card');
+let activeJob={{if .State.Active}}true{{else}}false{{end}};
+function suggestName(v){
+  const s=v.trim();
+  if(!s)return '';
+  try{
+    if(/^magnet:\?/i.test(s)){
+      const u=new URL(s);
+      const dn=u.searchParams.get('dn');
+      if(dn)return dn.replace(/\+/g,' ').trim().slice(0,64);
+    }else if(/^https?:\/\//i.test(s)){
+      const u=new URL(s);
+      const seg=decodeURIComponent(u.pathname.split('/').pop()||'').replace(/\.[a-z0-9]{1,5}$/i,'');
+      if(seg&&seg.length>2)return seg.replace(/[_+]+/g,' ').trim().slice(0,64);
+    }
+  }catch(e){}
+  return '';
+}
+function syncLinkControls(){
+  clearBtn.hidden=!linkEl.value.trim();
+  if(!labelEl.value.trim()){
+    const name=suggestName(linkEl.value);
+    if(name)labelEl.value=name;
+  }
+}
+linkEl.addEventListener('input',syncLinkControls);
+linkEl.addEventListener('paste',()=>setTimeout(syncLinkControls,0));
+clearBtn.addEventListener('click',()=>{linkEl.value='';labelEl.value='';clearBtn.hidden=true;linkEl.focus();});
+linkEl.addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){
+    e.preventDefault();
+    if(!activeJob&&linkEl.value.trim()){
+      linkEl.value=linkEl.value.trim();
+      dlForm.requestSubmit();
+    }
+  }
+});
+dlForm.addEventListener('submit',()=>{
+  linkEl.value=linkEl.value.trim();
+  submitBtn.disabled=true;
+  submitBtn.textContent='Starting…';
+});
 function fmtDur(s){if(!s||s<0)return '';const m=Math.floor(s/60),r=s%60;return m>0?('Elapsed: '+m+'m '+String(r).padStart(2,'0')+'s'):('Elapsed: '+r+'s');}
 async function refresh(){
   const conn=document.getElementById('conn');
@@ -670,7 +712,9 @@ async function refresh(){
     const r=await fetch('/status',{cache:'no-store'});
     if(!r.ok){conn.textContent='Disconnected';return;}
     const s=await r.json();
+    activeJob=!!s.active;
     conn.textContent=s.active?'Live ●':'Idle';
+    card.className=s.phase?('phase-'+s.phase):'';
     document.getElementById('message').textContent=s.message||'';
     const bar=document.getElementById('bar');
     if(s.active||s.phase==='complete'){
@@ -688,10 +732,19 @@ async function refresh(){
     document.getElementById('folder').textContent=s.folder?('Folder: /Audiobooks/'+s.folder):'';
     document.getElementById('events').textContent=Array.isArray(s.events)?s.events.join('\n'):'';
     document.getElementById('cancel').hidden=!s.active;
+    submitBtn.disabled=s.active;
+    submitBtn.textContent=s.active?'Download in progress…':'Download on Kindle';
+    document.title=s.active?(s.progress?(s.progress+' • Ink Transfer'):'Downloading… • Ink Transfer'):(s.phase==='complete'?'Done • Ink Transfer':'Ink Transfer');
   }catch(e){conn.textContent='Reconnecting…';}
 }
 refresh();setInterval(refresh,1500);
-</script>{{else}}<form method="post"><label for="pin">Enter the code displayed on your Kindle</label><input id="pin" name="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" required><button>Connect</button></form>{{end}}</body></html>`))
+</script>{{else}}<form method="post" id="pin-form"><label for="pin">Enter the 4-digit code shown on your Kindle</label><input id="pin" class="pin-input" name="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" required autofocus enterkeyhint="go"><button class="primary" id="pin-btn">Connect</button></form><script>
+const pf=document.getElementById('pin-form'),pi=document.getElementById('pin'),pb=document.getElementById('pin-btn');
+pi.addEventListener('input',()=>{
+  pi.value=pi.value.replace(/\D+/g,'').slice(0,4);
+  if(pi.value.length===4){pb.disabled=true;pb.textContent='Connecting…';pf.submit();}
+});
+</script>{{end}}</body></html>`))
 
 func run() error {
 	var r Receiver
