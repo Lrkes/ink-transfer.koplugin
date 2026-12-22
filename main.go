@@ -69,13 +69,39 @@ type Receiver struct {
 	jobDone                          chan struct{}
 }
 
+var defaultPublicTrackers = []string{
+	"udp://tracker.opentrackr.org:1337/announce",
+	"http://tracker.opentrackr.org:1337/announce",
+	"https://tracker.tamersunion.org:443/announce",
+	"udp://open.stealth.si:80/announce",
+	"udp://tracker.torrent.eu.org:451/announce",
+	"udp://exodus.desync.com:6969/announce",
+}
+
+func appendFallbackTrackers(magnet string) string {
+	u, err := url.Parse(magnet)
+	if err != nil {
+		return magnet
+	}
+	if len(u.Query()["tr"]) > 0 {
+		return magnet
+	}
+	var b strings.Builder
+	b.WriteString(magnet)
+	for _, tr := range defaultPublicTrackers {
+		b.WriteString("&tr=")
+		b.WriteString(url.QueryEscape(tr))
+	}
+	return b.String()
+}
+
 func normalizeLink(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if len(s) == 0 || len(s) > 12000 || strings.ContainsAny(s, "\r\n\t\x00 ") {
 		return "", errors.New("Enter one complete, unbroken link or info hash.")
 	}
 	if infoHash.MatchString(s) {
-		return "magnet:?xt=urn:btih:" + strings.ToLower(s), nil
+		return appendFallbackTrackers("magnet:?xt=urn:btih:" + strings.ToLower(s)), nil
 	}
 	u, err := url.Parse(s)
 	if err != nil {
@@ -90,7 +116,7 @@ func normalizeLink(raw string) (string, error) {
 	case "magnet":
 		for _, xt := range u.Query()["xt"] {
 			if strings.HasPrefix(strings.ToLower(xt), "urn:btih:") && infoHash.MatchString(xt[len("urn:btih:"):]) {
-				return s, nil
+				return appendFallbackTrackers(s), nil
 			}
 		}
 		return "", errors.New("The magnet link needs a valid BitTorrent v1 info hash.")
@@ -418,11 +444,13 @@ func (r *Receiver) aria2Args(folder string) []string {
 	return []string{
 		"--no-conf=true", "--dir=" + folder, "--input-file=-",
 		"--ca-certificate=" + r.ca, "--check-certificate=true",
+		"--disable-ipv6=true",
 		"--continue=true", "--allow-overwrite=false", "--auto-file-renaming=false",
 		"--file-allocation=none", "--disk-cache=8M", "--max-concurrent-downloads=1",
 		"--max-connection-per-server=2", "--split=2", "--min-split-size=4M",
+		"--connect-timeout=15", "--bt-tracker-connect-timeout=10", "--bt-tracker-timeout=10",
 		"--seed-time=0", "--bt-max-peers=24", "--bt-enable-lpd=false", "--bt-stop-timeout=300",
-		"--enable-dht=true", "--dht-entry-point=dht.transmissionbt.com:6881",
+		"--enable-dht=true", "--dht-entry-point=router.bittorrent.com:6881",
 		"--dht-file-path=" + filepath.Join(r.stateDir, "dht.dat"),
 		"--enable-dht6=false", "--parameterized-uri=false",
 		"--console-log-level=notice", "--summary-interval=2", "--show-console-readout=false", "--enable-color=false",

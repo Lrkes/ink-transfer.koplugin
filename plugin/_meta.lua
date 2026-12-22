@@ -2,7 +2,7 @@ return {
     name = "audiobookdownloader",
     fullname = "Ink Transfer",
     description = "Paste an authorized download link or BitTorrent info hash from your phone or laptop and download it directly to the Kindle.",
-    version = "1.0.5",
+    version = "1.0.6",
     repository = "https://github.com/Lrkes/ink-transfer.koplugin",
     author = "Lrkes",
 }

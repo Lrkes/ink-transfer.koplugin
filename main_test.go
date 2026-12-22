@@ -11,9 +11,12 @@ import (
 
 func TestNormalizeLink(t *testing.T) {
 	hash := strings.Repeat("a", 40)
+	withTrackers := appendFallbackTrackers("magnet:?xt=urn:btih:" + hash)
+	customTracker := "magnet:?xt=urn:btih:" + hash + "&tr=https%3A%2F%2Fcustom.example%2Fannounce"
 	tests := []struct{ input, want string }{
-		{hash, "magnet:?xt=urn:btih:" + hash},
-		{"magnet:?xt=urn:btih:" + hash, "magnet:?xt=urn:btih:" + hash},
+		{hash, withTrackers},
+		{"magnet:?xt=urn:btih:" + hash, withTrackers},
+		{customTracker, customTracker},
 		{"https://example.org/book.m4b", "https://example.org/book.m4b"},
 		{"file:///etc/passwd", ""},
 		{"https://example.org/book.mp3\n--dir=/tmp", ""},
@@ -24,6 +27,9 @@ func TestNormalizeLink(t *testing.T) {
 		if got != tt.want || (err == nil) != (tt.want != "") {
 			t.Errorf("normalizeLink(%q) = %q, %v; want %q", tt.input, got, err, tt.want)
 		}
+	}
+	if !strings.Contains(withTrackers, "tr=https%3A%2F%2F") || !strings.Contains(withTrackers, "tr=udp%3A%2F%2F") {
+		t.Fatalf("expected fallback HTTP/HTTPS and UDP trackers on bare info hash, got %q", withTrackers)
 	}
 }
 
@@ -125,7 +131,10 @@ func TestAria2ArgsIncludeDHTBootstrap(t *testing.T) {
 	r := &Receiver{stateDir: "/tmp/state", ca: "/tmp/ca.crt"}
 	args := r.aria2Args("/tmp/out")
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "--dht-entry-point=dht.transmissionbt.com:6881") {
-		t.Fatalf("expected DHT bootstrap entry point in aria2 args, got: %s", joined)
+	if !strings.Contains(joined, "--disable-ipv6=true") {
+		t.Fatalf("expected --disable-ipv6=true in aria2 args, got: %s", joined)
+	}
+	if !strings.Contains(joined, "--dht-entry-point=router.bittorrent.com:6881") {
+		t.Fatalf("expected IPv4 DHT bootstrap entry point in aria2 args, got: %s", joined)
 	}
 }
