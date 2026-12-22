@@ -10,7 +10,7 @@ Ink Transfer is a small, on-demand local Wi-Fi receiver for a jailbroken Kindle 
 4. Open the **HTTP** address shown on your Kindle in another device's browser on the same local network. Enter the displayed code, paste a link, optionally name the audiobook, and choose **Download on Kindle**.
 5. Follow the download status in the webpage or use **Show receiver status** in KOReader. When finished, choose **Stop receiver**. A stopped download retains incomplete files. Retrying the same link with the same name can resume a partial download.
 
-The receiver is available only on demand. It binds to the local Wi-Fi address and temporarily allows its TCP port from the local subnet through the Kindle's runtime firewall. The rule is removed when the receiver stops normally, and the receiver stops after 20 idle minutes. No firmware files are changed. Torrent downloads depend on available peers; info hashes without trackers rely on DHT discovery.
+The receiver is available only on demand. It listens on the local Wi-Fi address at fixed port 8765; the IP itself is assigned by your router. A DHCP reservation on the router can make that address persistent. It binds to the local Wi-Fi address and temporarily allows its TCP port from the local subnet through the Kindle's runtime firewall. The rule is removed when the receiver stops normally, and the receiver stops after 20 idle minutes. No firmware files are changed. Torrent downloads depend on available peers; info hashes without trackers rely on DHT discovery.
 
 ## Updating
 

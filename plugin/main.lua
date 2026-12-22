@@ -1,6 +1,8 @@
 local ButtonDialog = require("ui/widget/buttondialog")
 local DataStorage = require("datastorage")
 local InfoMessage = require("ui/widget/infomessage")
+local QRMessage = require("ui/widget/qrmessage")
+local Screen = require("device").screen
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local json = require("json")
@@ -55,9 +57,19 @@ end
 function Downloader:showStatus(attempt)
     local state = readState()
     if isRunning(state) and state.url and state.pin then
-        local message = "On your phone or laptop, open:\n\n" .. state.url .. "\n\nCode: " .. state.pin
-        message = message .. "\n\nPaste a link or info hash to download directly to this Kindle.\n\nStatus: " .. (state.message or "Ready")
-        UIManager:show(InfoMessage:new({ text = message }))
+        local message = "Open on your phone or laptop:\n" .. state.url .. "\nCode: " .. state.pin .. "\n" .. (state.message or "Ready")
+        local dialog
+        dialog = ButtonDialog:new({
+            title = message,
+            buttons = {
+                {{ text = "Scan QR code", callback = function()
+                    local size = Screen:scaleBySize(360)
+                    UIManager:show(QRMessage:new({ text = state.url, width = size, height = size }))
+                end }},
+                {{ text = "Close", callback = function() UIManager:close(dialog) end }},
+            },
+        })
+        UIManager:show(dialog)
     elseif attempt and attempt < 35 then
         UIManager:scheduleIn(1, function() self:showStatus(attempt + 1) end)
     else

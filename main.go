@@ -293,7 +293,7 @@ func (r *Receiver) handle(w http.ResponseWriter, q *http.Request) {
 		if !r.authorized(q) {
 			r.mu.Lock()
 			if time.Now().Before(r.blockedUntil) {
-				alert = "Too many incorrect codes. Wait 30 seconds."
+				alert = "Too many incorrect codes. Wait 60 seconds."
 			} else if subtle.ConstantTimeCompare([]byte(q.Form.Get("pin")), []byte(r.state.PIN)) == 1 {
 				r.failedLogins = 0
 				r.lastUse = time.Now()
@@ -304,8 +304,8 @@ func (r *Receiver) handle(w http.ResponseWriter, q *http.Request) {
 			} else {
 				r.failedLogins++
 				alert = "Incorrect code."
-				if r.failedLogins >= 8 {
-					r.blockedUntil = time.Now().Add(30 * time.Second)
+				if r.failedLogins >= 5 {
+					r.blockedUntil = time.Now().Add(60 * time.Second)
 					r.failedLogins = 0
 				}
 			}
@@ -348,7 +348,7 @@ func (r *Receiver) handle(w http.ResponseWriter, q *http.Request) {
 
 var page = template.Must(template.New("page").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ink Transfer</title><style>
 :root{color-scheme:light dark;font:16px system-ui}body{max-width:32rem;margin:3rem auto;padding:0 1rem}h1{font-size:1.55rem}label{display:block;margin:1.1rem 0 .4rem}textarea,input,button{box-sizing:border-box;font:inherit;width:100%;padding:.85rem;border:1px solid #999;border-radius:.5rem}textarea{resize:vertical;min-height:6rem}button{margin:1rem 0;font-weight:600;cursor:pointer}section{border:1px solid #999;border-radius:.5rem;padding:1rem;margin:1.2rem 0}small{display:block;line-height:1.5}.alert{font-weight:bold}
-</style></head><body><h1>Ink Transfer</h1>{{if .Alert}}<p class="alert" role="alert">{{.Alert}}</p>{{end}}{{if .Authorized}}<form method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><label for="link">Magnet link, info hash, or download URL</label><textarea id="link" name="link" required placeholder="Paste link here" spellcheck="false" autocapitalize="off"></textarea><label for="label">Audiobook name (optional)</label><input id="label" name="label" maxlength="64"><button type="submit" name="action" value="download">Download on Kindle</button></form><small>Use files you have permission to download. Destination: Audiobooks on the Kindle.</small><section aria-live="polite"><strong id="message">{{.State.Message}}</strong><div id="progress">{{.State.Progress}}</div><div id="folder">{{.State.Folder}}</div><form method="post" id="cancel" {{if not .State.Active}}hidden{{end}}><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="cancel">Stop download</button></form></section><script>async function refresh(){try{const r=await fetch('/status',{cache:'no-store'});if(!r.ok)return;const s=await r.json();for(const k of ['message','progress','folder'])document.getElementById(k).textContent=s[k]||'';document.getElementById('cancel').hidden=!s.active;}catch(e){}}setInterval(refresh,2000);</script>{{else}}<form method="post"><label for="pin">Enter the code displayed on your Kindle</label><input id="pin" name="pin" inputmode="numeric" autocomplete="one-time-code" required><button>Connect</button></form>{{end}}</body></html>`))
+</style></head><body><h1>Ink Transfer</h1>{{if .Alert}}<p class="alert" role="alert">{{.Alert}}</p>{{end}}{{if .Authorized}}<form method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><label for="link">Magnet link, info hash, or download URL</label><textarea id="link" name="link" required placeholder="Paste link here" spellcheck="false" autocapitalize="off"></textarea><label for="label">Audiobook name (optional)</label><input id="label" name="label" maxlength="64"><button type="submit" name="action" value="download">Download on Kindle</button></form><small>Use files you have permission to download. Destination: Audiobooks on the Kindle.</small><section aria-live="polite"><strong id="message">{{.State.Message}}</strong><div id="progress">{{.State.Progress}}</div><div id="folder">{{.State.Folder}}</div><form method="post" id="cancel" {{if not .State.Active}}hidden{{end}}><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="cancel">Stop download</button></form></section><script>async function refresh(){try{const r=await fetch('/status',{cache:'no-store'});if(!r.ok)return;const s=await r.json();for(const k of ['message','progress','folder'])document.getElementById(k).textContent=s[k]||'';document.getElementById('cancel').hidden=!s.active;}catch(e){}}setInterval(refresh,2000);</script>{{else}}<form method="post"><label for="pin">Enter the code displayed on your Kindle</label><input id="pin" name="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" required><button>Connect</button></form>{{end}}</body></html>`))
 
 func run() error {
 	var r Receiver
@@ -397,7 +397,7 @@ func run() error {
 		if err != nil {
 			return fail(err)
 		}
-		listenAddress = net.JoinHostPort(ip, "0")
+		listenAddress = net.JoinHostPort(ip, "8765")
 	}
 	ln, err := net.Listen("tcp4", listenAddress)
 	if err != nil {
@@ -415,7 +415,7 @@ func run() error {
 	if _, err = rand.Read(secret); err != nil {
 		return fail(errors.New("Could not generate a pairing session."))
 	}
-	pin, err := rand.Int(rand.Reader, big.NewInt(100000000))
+	pin, err := rand.Int(rand.Reader, big.NewInt(10000))
 	if err != nil {
 		return fail(err)
 	}
@@ -423,7 +423,7 @@ func run() error {
 	r.session = hex.EncodeToString(secret[:32])
 	r.csrf = hex.EncodeToString(secret[32:])
 	r.lastUse = time.Now()
-	r.state = State{PID: os.Getpid(), URL: "http://" + r.host, PIN: fmt.Sprintf("%08d", pin.Int64()), Message: "Ready for a link."}
+	r.state = State{PID: os.Getpid(), URL: "http://" + r.host, PIN: fmt.Sprintf("%04d", pin.Int64()), Message: "Ready for a link."}
 	if err = writeState(r.stateDir, r.state); err != nil {
 		return err
 	}

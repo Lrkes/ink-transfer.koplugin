@@ -39,7 +39,7 @@ func TestJobFolderStaysInsideDownloadRoot(t *testing.T) {
 }
 
 func TestOpaqueOriginCanPairButActionsRequireCSRF(t *testing.T) {
-	r := &Receiver{host: "192.0.2.10:45629", session: "test-session", csrf: "test-csrf", state: State{PIN: "12345678"}}
+	r := &Receiver{host: "192.0.2.10:45629", session: "test-session", csrf: "test-csrf", state: State{PIN: "1234"}}
 	submit := func(origin string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "http://"+r.host+"/", strings.NewReader(form.Encode()))
 		req.Header.Set("Origin", origin)
@@ -51,7 +51,7 @@ func TestOpaqueOriginCanPairButActionsRequireCSRF(t *testing.T) {
 		r.handle(res, req)
 		return res
 	}
-	login := submit("null", url.Values{"pin": {"12345678"}}, nil)
+	login := submit("null", url.Values{"pin": {"1234"}}, nil)
 	if login.Code != http.StatusSeeOther || len(login.Result().Cookies()) != 1 {
 		t.Fatalf("opaque-origin pairing rejected: %d", login.Code)
 	}
