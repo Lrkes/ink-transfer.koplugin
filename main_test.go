@@ -66,3 +66,57 @@ func TestOpaqueOriginCanPairButActionsRequireCSRF(t *testing.T) {
 		t.Fatalf("valid same-session action rejected: %d", res.Code)
 	}
 }
+
+func TestParseAriaLineFeedbackAndRedaction(t *testing.T) {
+	s := State{Phase: "starting", Percent: -1, Message: "Starting BitTorrent engine — searching for peers…"}
+	var lastErr string
+
+	if !parseAriaLine("[#e24b8b 0B/0B CN:0 SD:0 DL:0B]", true, &s, &lastErr) {
+		t.Fatal("expected magnet discovery line to be parsed")
+	}
+	if s.Phase != "metadata" || s.Peers != "0 peers (0 seeders)" || s.Percent != -1 {
+		t.Fatalf("unexpected metadata state: %+v", s)
+	}
+
+	if !parseAriaLine("FILE: [METADATA]sample-book", true, &s, &lastErr) {
+		t.Fatal("expected FILE metadata line to be parsed")
+	}
+	if s.Filename != "Torrent metadata" {
+		t.Fatalf("unexpected filename: %q", s.Filename)
+	}
+
+	if !parseAriaLine("[#e24b8b 12.4MiB/140MiB(8%) CN:4 SD:2 DL:1.2MiB ETA:1m45s]", true, &s, &lastErr) {
+		t.Fatal("expected active transfer line to be parsed")
+	}
+	if s.Phase != "downloading" || s.Progress != "8%" || s.Percent != 8 || s.Transferred != "12.4MiB / 140MiB" || s.Speed != "1.2MiB/s" || s.ETA != "1m45s" || s.Peers != "4 peers (2 seeders)" {
+		t.Fatalf("unexpected downloading state: %+v", s)
+	}
+
+	if !parseAriaLine("FILE: /mnt/us/Audiobooks/Book-12345/chapter01.m4b", true, &s, &lastErr) {
+		t.Fatal("expected FILE path line to be parsed")
+	}
+	if s.Filename != "chapter01.m4b" {
+		t.Fatalf("expected basename filename, got %q", s.Filename)
+	}
+
+	if !parseAriaLine("12/22 22:30:01 [ERROR] CUID#7 - Download aborted. URI=https://secret.example/token=abc123", false, &s, &lastErr) {
+		t.Fatal("expected ERROR line to be parsed")
+	}
+	if strings.Contains(lastErr, "secret.example") || strings.Contains(lastErr, "token=abc123") {
+		t.Fatalf("secret URL was not redacted from error: %q", lastErr)
+	}
+	if !strings.Contains(lastErr, "[link]") {
+		t.Fatalf("expected [link] redaction marker, got %q", lastErr)
+	}
+}
+
+func TestParseAriaLineChunkedHTTP(t *testing.T) {
+	s := State{Phase: "starting", Percent: -1}
+	var lastErr string
+	if !parseAriaLine("[#a1b2c3 5.2MiB/0B CN:1 DL:320KiB]", false, &s, &lastErr) {
+		t.Fatal("expected chunked HTTP line to be parsed")
+	}
+	if s.Phase != "downloading" || s.Percent != -1 || s.Transferred != "5.2MiB" || s.Speed != "320KiB/s" || s.Peers != "1 connection(s)" {
+		t.Fatalf("unexpected chunked HTTP state: %+v", s)
+	}
+}

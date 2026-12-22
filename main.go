@@ -30,18 +30,31 @@ import (
 const reserveBytes = 100 * 1024 * 1024
 
 var infoHash = regexp.MustCompile(`(?i)^(?:[0-9a-f]{40}|[a-z2-7]{32})$`)
-var percent = regexp.MustCompile(`\(([0-9]{1,3})%\)`)
 var unsafeLabel = regexp.MustCompile(`[^a-zA-Z0-9 _.-]+`)
+var summaryLine = regexp.MustCompile(`^\[#[0-9a-fA-F]+\s+([^\s\]]+)(?:\s+([^\]]+))?\]$`)
+var sizeProgress = regexp.MustCompile(`^([^/]+)/([^(]+)(?:\(([0-9]{1,3})%\))?$`)
+var ariaLogPrefix = regexp.MustCompile(`^\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+\[(NOTICE|WARN|ERROR)\]\s*`)
+var secretLink = regexp.MustCompile(`(?i)(?:https?://|magnet:\?)[^\s"'<>]+`)
 
 // State is shared with the KOReader menu on the local filesystem only.
 type State struct {
-	PID      int    `json:"pid"`
-	URL      string `json:"url,omitempty"`
-	PIN      string `json:"pin,omitempty"`
-	Message  string `json:"message"`
-	Progress string `json:"progress,omitempty"`
-	Folder   string `json:"folder,omitempty"`
-	Active   bool   `json:"active"`
+	PID         int      `json:"pid"`
+	URL         string   `json:"url,omitempty"`
+	PIN         string   `json:"pin,omitempty"`
+	Phase       string   `json:"phase,omitempty"`
+	Message     string   `json:"message"`
+	Progress    string   `json:"progress,omitempty"`
+	Percent     int      `json:"percent"`
+	Transferred string   `json:"transferred,omitempty"`
+	Speed       string   `json:"speed,omitempty"`
+	ETA         string   `json:"eta,omitempty"`
+	Peers       string   `json:"peers,omitempty"`
+	Filename    string   `json:"filename,omitempty"`
+	Folder      string   `json:"folder,omitempty"`
+	StartedAt   int64    `json:"started_at,omitempty"`
+	UpdatedAt   int64    `json:"updated_at,omitempty"`
+	Events      []string `json:"events,omitempty"`
+	Active      bool     `json:"active"`
 }
 
 type Receiver struct {
@@ -159,6 +172,202 @@ func (r *Receiver) saveLocked() {
 	_ = writeState(r.stateDir, r.state)
 }
 
+func sanitizeEventText(s string) string {
+	s = strings.TrimSpace(secretLink.ReplaceAllString(s, "[link]"))
+	if len(s) > 140 {
+		s = s[:137] + "..."
+	}
+	return s
+}
+
+func appendEvent(events []string, msg string) []string {
+	msg = sanitizeEventText(msg)
+	if msg == "" {
+		return events
+	}
+	entry := time.Now().Format("15:04:05") + " " + msg
+	if len(events) > 0 && strings.HasSuffix(events[len(events)-1], " "+msg) {
+		events[len(events)-1] = entry
+		return events
+	}
+	events = append(events, entry)
+	if len(events) > 8 {
+		events = events[len(events)-8:]
+	}
+	return events
+}
+
+func formatBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for v := n / unit; v >= unit && exp < 3; v /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGT"[exp])
+}
+
+func summarizeFolder(folder string) (int, int64) {
+	var count int
+	var total int64
+	_ = filepath.Walk(folder, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() || strings.HasSuffix(info.Name(), ".aria2") {
+			return nil
+		}
+		count++
+		total += info.Size()
+		return nil
+	})
+	return count, total
+}
+
+func parseAriaLine(line string, isMagnet bool, s *State, lastErr *string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	if m := summaryLine.FindStringSubmatch(trimmed); len(m) >= 2 {
+		sm := sizeProgress.FindStringSubmatch(m[1])
+		var doneSize, totalSize, pctStr string
+		if len(sm) == 4 {
+			doneSize, totalSize, pctStr = sm[1], sm[2], sm[3]
+		}
+		var cn, sd, dl, eta string
+		if len(m) == 3 {
+			for _, tok := range strings.Fields(m[2]) {
+				switch {
+				case strings.HasPrefix(tok, "CN:"):
+					cn = strings.TrimPrefix(tok, "CN:")
+				case strings.HasPrefix(tok, "SD:"):
+					sd = strings.TrimPrefix(tok, "SD:")
+				case strings.HasPrefix(tok, "DL:"):
+					dl = strings.TrimPrefix(tok, "DL:")
+				case strings.HasPrefix(tok, "ETA:"):
+					eta = strings.TrimPrefix(tok, "ETA:")
+				}
+			}
+		}
+		if totalSize != "" && totalSize != "0B" {
+			s.Transferred = doneSize + " / " + totalSize
+		} else if doneSize != "" && doneSize != "0B" {
+			s.Transferred = doneSize
+		} else {
+			s.Transferred = "0B"
+		}
+		if pctStr != "" {
+			var pct int
+			_, _ = fmt.Sscanf(pctStr, "%d", &pct)
+			s.Percent = pct
+			s.Progress = pctStr + "%"
+		} else {
+			s.Percent = -1
+			s.Progress = ""
+		}
+		if dl != "" && dl != "0B" {
+			s.Speed = dl + "/s"
+		} else {
+			s.Speed = "0B/s"
+		}
+		s.ETA = eta
+		switch {
+		case cn != "" && sd != "":
+			s.Peers = fmt.Sprintf("%s peers (%s seeders)", cn, sd)
+		case cn != "":
+			if isMagnet {
+				s.Peers = cn + " peers"
+			} else {
+				s.Peers = cn + " connection(s)"
+			}
+		}
+		hasData := (doneSize != "" && doneSize != "0B") || (dl != "" && dl != "0B") || pctStr != ""
+		switch {
+		case s.Phase == "metadata" && !hasData:
+			if cn != "" && cn != "0" {
+				s.Message = "Connected to peers — fetching torrent metadata…"
+			} else {
+				s.Message = "Searching DHT & trackers for peers…"
+			}
+		case isMagnet && !hasData:
+			s.Phase = "metadata"
+			if cn != "" && cn != "0" {
+				s.Message = "Connected to peers — fetching torrent metadata…"
+			} else {
+				s.Message = "Searching DHT & trackers for peers…"
+			}
+		case !hasData:
+			s.Phase = "connecting"
+			s.Message = "Connecting to server…"
+		default:
+			if s.Phase != "downloading" {
+				s.Events = appendEvent(s.Events, "Transfer active.")
+			}
+			s.Phase = "downloading"
+			s.Message = "Downloading…"
+		}
+		s.UpdatedAt = time.Now().Unix()
+		return true
+	}
+	if strings.HasPrefix(trimmed, "FILE:") {
+		fileVal := strings.TrimSpace(strings.TrimPrefix(trimmed, "FILE:"))
+		if strings.Contains(fileVal, "[METADATA]") {
+			if s.Phase != "metadata" {
+				s.Events = appendEvent(s.Events, "Fetching torrent metadata from peers.")
+			}
+			s.Phase = "metadata"
+			s.Filename = "Torrent metadata"
+			if s.Message == "Starting download…" || s.Message == "Starting download engine…" {
+				s.Message = "Searching DHT & trackers for peers…"
+			}
+		} else if fileVal != "" {
+			base := filepath.Base(fileVal)
+			if base != "" && base != "." && base != s.Filename {
+				s.Filename = base
+				s.Events = appendEvent(s.Events, "File: "+base)
+			}
+		}
+		s.UpdatedAt = time.Now().Unix()
+		return true
+	}
+	if m := ariaLogPrefix.FindStringSubmatchIndex(trimmed); m != nil {
+		level := trimmed[m[2]:m[3]]
+		rest := strings.TrimSpace(trimmed[m[1]:])
+		if level == "ERROR" {
+			clean := sanitizeEventText(rest)
+			if clean != "" {
+				*lastErr = clean
+				s.Events = appendEvent(s.Events, "Error: "+clean)
+				s.UpdatedAt = time.Now().Unix()
+				return true
+			}
+		} else if level == "NOTICE" {
+			switch {
+			case strings.Contains(rest, "Download complete:") && strings.Contains(rest, "[METADATA]"):
+				s.Phase = "connecting"
+				s.Message = "Torrent metadata received — starting download…"
+				s.Events = appendEvent(s.Events, "Torrent metadata received.")
+				s.UpdatedAt = time.Now().Unix()
+				return true
+			case strings.Contains(rest, "Download complete:"):
+				s.Events = appendEvent(s.Events, "File finished downloading.")
+				s.UpdatedAt = time.Now().Unix()
+				return true
+			case strings.Contains(rest, "Downloading") && strings.Contains(rest, "item(s)"):
+				s.Events = appendEvent(s.Events, rest)
+				s.UpdatedAt = time.Now().Unix()
+				return true
+			}
+		} else if level == "WARN" {
+			s.Events = appendEvent(s.Events, "Warning: "+rest)
+			s.UpdatedAt = time.Now().Unix()
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Receiver) start(link, label string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -172,20 +381,40 @@ func (r *Receiver) start(link, label string) error {
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		return errors.New("Unable to create the audiobook folder.")
 	}
+	isMagnet := strings.HasPrefix(strings.ToLower(link), "magnet:")
+	now := time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
 	r.jobDone = make(chan struct{})
 	r.state.Active = true
-	r.state.Message = "Starting download…"
+	r.state.Phase = "starting"
+	if isMagnet {
+		r.state.Message = "Starting BitTorrent engine — searching for peers…"
+	} else {
+		r.state.Message = "Starting download — connecting to server…"
+	}
 	r.state.Progress = ""
+	r.state.Percent = -1
+	r.state.Transferred = ""
+	r.state.Speed = ""
+	r.state.ETA = ""
+	r.state.Peers = ""
+	r.state.Filename = ""
 	r.state.Folder = filepath.Base(folder)
-	r.lastUse = time.Now()
+	r.state.StartedAt = now.Unix()
+	r.state.UpdatedAt = now.Unix()
+	if isMagnet {
+		r.state.Events = appendEvent(nil, "Magnet queued; starting aria2 & DHT.")
+	} else {
+		r.state.Events = appendEvent(nil, "Download queued; starting aria2.")
+	}
+	r.lastUse = now
 	r.saveLocked()
-	go r.download(ctx, link, folder, r.jobDone)
+	go r.download(ctx, link, folder, isMagnet, r.jobDone)
 	return nil
 }
 
-func (r *Receiver) download(ctx context.Context, link, folder string, done chan struct{}) {
+func (r *Receiver) download(ctx context.Context, link, folder string, isMagnet bool, done chan struct{}) {
 	defer close(done)
 	args := []string{
 		"--no-conf=true", "--dir=" + folder, "--input-file=-",
@@ -196,11 +425,12 @@ func (r *Receiver) download(ctx context.Context, link, folder string, done chan 
 		"--seed-time=0", "--bt-max-peers=24", "--bt-enable-lpd=false", "--bt-stop-timeout=300",
 		"--enable-dht=true", "--dht-file-path=" + filepath.Join(r.stateDir, "dht.dat"),
 		"--enable-dht6=false", "--parameterized-uri=false",
-		"--console-log-level=notice", "--summary-interval=3", "--show-console-readout=false", "--enable-color=false",
+		"--console-log-level=notice", "--summary-interval=2", "--show-console-readout=false", "--enable-color=false",
 	}
 	cmd := exec.CommandContext(ctx, r.aria2, args...)
 	cmd.Stdin = strings.NewReader(link + "\n")
 	out, err := cmd.StdoutPipe()
+	var lastErr string
 	if err == nil {
 		cmd.Stderr = cmd.Stdout
 		err = cmd.Start()
@@ -210,16 +440,11 @@ func (r *Receiver) download(ctx context.Context, link, folder string, done chan 
 		scan.Buffer(make([]byte, 4096), 256*1024)
 		for scan.Scan() {
 			line := scan.Text()
-			if match := percent.FindStringSubmatch(line); len(match) == 2 {
-				r.mu.Lock()
-				p := match[1] + "%"
-				if r.state.Progress != p {
-					r.state.Progress = p
-					r.state.Message = "Downloading…"
-					r.saveLocked()
-				}
-				r.mu.Unlock()
+			r.mu.Lock()
+			if parseAriaLine(line, isMagnet, &r.state, &lastErr) {
+				r.saveLocked()
 			}
+			r.mu.Unlock()
 		}
 		err = cmd.Wait()
 	}
@@ -227,20 +452,46 @@ func (r *Receiver) download(ctx context.Context, link, folder string, done chan 
 	defer r.mu.Unlock()
 	r.state.Active = false
 	r.cancel = nil
-	r.lastUse = time.Now()
+	now := time.Now()
+	r.lastUse = now
+	r.state.UpdatedAt = now.Unix()
 	switch {
 	case ctx.Err() != nil:
+		r.state.Phase = "stopped"
+		r.state.Speed = ""
+		r.state.ETA = ""
 		r.state.Message = "Download stopped. Partial files are retained."
+		r.state.Events = appendEvent(r.state.Events, "Stopped by user.")
 	case err != nil:
+		r.state.Phase = "error"
+		r.state.Speed = ""
+		r.state.ETA = ""
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			r.state.Message = fmt.Sprintf("Download failed (aria2 exit code %d). Check the link, peers, and Wi-Fi.", exit.ExitCode())
+			if lastErr != "" {
+				r.state.Message = fmt.Sprintf("Download failed (code %d): %s", exit.ExitCode(), lastErr)
+			} else {
+				r.state.Message = fmt.Sprintf("Download failed (aria2 exit code %d). Check the link, peers, and Wi-Fi.", exit.ExitCode())
+			}
 		} else {
 			r.state.Message = "Could not start the download engine."
 		}
+		r.state.Events = appendEvent(r.state.Events, r.state.Message)
 	default:
-		r.state.Message = "Download complete."
+		r.state.Phase = "complete"
 		r.state.Progress = "100%"
+		r.state.Percent = 100
+		r.state.Speed = ""
+		r.state.ETA = ""
+		files, bytes := summarizeFolder(folder)
+		if files == 1 {
+			r.state.Message = fmt.Sprintf("Download complete (1 file, %s).", formatBytes(bytes))
+		} else if files > 1 {
+			r.state.Message = fmt.Sprintf("Download complete (%d files, %s).", files, formatBytes(bytes))
+		} else {
+			r.state.Message = "Download complete."
+		}
+		r.state.Events = appendEvent(r.state.Events, r.state.Message)
 	}
 	r.saveLocked()
 }
@@ -271,8 +522,34 @@ func (r *Receiver) handle(w http.ResponseWriter, q *http.Request) {
 		}
 		r.touch()
 		s := r.snapshot()
+		var elapsed int64
+		if s.StartedAt > 0 {
+			if s.Active {
+				elapsed = time.Now().Unix() - s.StartedAt
+			} else if s.UpdatedAt >= s.StartedAt {
+				elapsed = s.UpdatedAt - s.StartedAt
+			}
+			if elapsed < 0 {
+				elapsed = 0
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"message": s.Message, "progress": s.Progress, "folder": s.Folder, "active": s.Active})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"phase":       s.Phase,
+			"message":     s.Message,
+			"progress":    s.Progress,
+			"percent":     s.Percent,
+			"transferred": s.Transferred,
+			"speed":       s.Speed,
+			"eta":         s.ETA,
+			"peers":       s.Peers,
+			"filename":    s.Filename,
+			"folder":      s.Folder,
+			"elapsed_sec": elapsed,
+			"updated_at":  s.UpdatedAt,
+			"events":      s.Events,
+			"active":      s.Active,
+		})
 		return
 	}
 	if q.URL.Path != "/" || (q.Method != http.MethodGet && q.Method != http.MethodPost) {
@@ -347,8 +624,37 @@ func (r *Receiver) handle(w http.ResponseWriter, q *http.Request) {
 }
 
 var page = template.Must(template.New("page").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ink Transfer</title><style>
-:root{color-scheme:light dark;font:16px system-ui}body{max-width:32rem;margin:3rem auto;padding:0 1rem}h1{font-size:1.55rem}label{display:block;margin:1.1rem 0 .4rem}textarea,input,button{box-sizing:border-box;font:inherit;width:100%;padding:.85rem;border:1px solid #999;border-radius:.5rem}textarea{resize:vertical;min-height:6rem}button{margin:1rem 0;font-weight:600;cursor:pointer}section{border:1px solid #999;border-radius:.5rem;padding:1rem;margin:1.2rem 0}small{display:block;line-height:1.5}.alert{font-weight:bold}
-</style></head><body><h1>Ink Transfer</h1>{{if .Alert}}<p class="alert" role="alert">{{.Alert}}</p>{{end}}{{if .Authorized}}<form method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><label for="link">Magnet link, info hash, or download URL</label><textarea id="link" name="link" required placeholder="Paste link here" spellcheck="false" autocapitalize="off"></textarea><label for="label">Audiobook name (optional)</label><input id="label" name="label" maxlength="64"><button type="submit" name="action" value="download">Download on Kindle</button></form><small>Use files you have permission to download. Destination: Audiobooks on the Kindle.</small><section aria-live="polite"><strong id="message">{{.State.Message}}</strong><div id="progress">{{.State.Progress}}</div><div id="folder">{{.State.Folder}}</div><form method="post" id="cancel" {{if not .State.Active}}hidden{{end}}><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="cancel">Stop download</button></form></section><script>async function refresh(){try{const r=await fetch('/status',{cache:'no-store'});if(!r.ok)return;const s=await r.json();for(const k of ['message','progress','folder'])document.getElementById(k).textContent=s[k]||'';document.getElementById('cancel').hidden=!s.active;}catch(e){}}setInterval(refresh,2000);</script>{{else}}<form method="post"><label for="pin">Enter the code displayed on your Kindle</label><input id="pin" name="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" required><button>Connect</button></form>{{end}}</body></html>`))
+:root{color-scheme:light dark;font:16px system-ui}body{max-width:34rem;margin:2rem auto;padding:0 1rem}h1{font-size:1.55rem}label{display:block;margin:1.1rem 0 .4rem}textarea,input,button{box-sizing:border-box;font:inherit;width:100%;padding:.85rem;border:1px solid #999;border-radius:.5rem}textarea{resize:vertical;min-height:5.5rem}button{margin:1rem 0;font-weight:600;cursor:pointer}section{border:1px solid #999;border-radius:.5rem;padding:1rem;margin:1.2rem 0}small{display:block;line-height:1.5}.alert{font-weight:bold}.row{display:flex;justify-content:space-between;align-items:center;gap:.5rem}.live{font-size:.82rem;opacity:.8}progress{width:100%;height:.9rem;margin:.6rem 0}.stats{display:grid;grid-template-columns:1fr 1fr;gap:.35rem .8rem;font-size:.92rem;margin:.5rem 0}.stats div:empty{display:none}.meta{font-size:.88rem;opacity:.85;word-break:break-word;margin:.25rem 0}.log{font:12px/1.45 ui-monospace,monospace;margin:.7rem 0 0;padding:.5rem .65rem;border-top:1px solid #8884;white-space:pre-wrap;word-break:break-word;opacity:.88}.log:empty{display:none}
+</style></head><body><h1>Ink Transfer</h1>{{if .Alert}}<p class="alert" role="alert">{{.Alert}}</p>{{end}}{{if .Authorized}}<form method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><label for="link">Magnet link, info hash, or download URL</label><textarea id="link" name="link" required placeholder="Paste link here" spellcheck="false" autocapitalize="off"></textarea><label for="label">Audiobook name (optional)</label><input id="label" name="label" maxlength="64"><button type="submit" name="action" value="download">Download on Kindle</button></form><small>Use files you have permission to download. Destination: Audiobooks on the Kindle.</small><section aria-live="polite"><div class="row"><strong id="message">{{.State.Message}}</strong><span class="live" id="conn">Live</span></div><progress id="bar" max="100" {{if not .State.Active}}hidden{{end}}></progress><div class="stats"><div id="progress">{{.State.Progress}}</div><div id="speed">{{.State.Speed}}</div><div id="transferred">{{.State.Transferred}}</div><div id="eta">{{.State.ETA}}</div><div id="peers">{{.State.Peers}}</div><div id="elapsed"></div></div><div class="meta" id="filename">{{.State.Filename}}</div><div class="meta" id="folder">{{.State.Folder}}</div><div class="log" id="events"></div><form method="post" id="cancel" {{if not .State.Active}}hidden{{end}}><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="cancel">Stop download</button></form></section><script>
+function fmtDur(s){if(!s||s<0)return '';const m=Math.floor(s/60),r=s%60;return m>0?('Elapsed: '+m+'m '+String(r).padStart(2,'0')+'s'):('Elapsed: '+r+'s');}
+async function refresh(){
+  const conn=document.getElementById('conn');
+  try{
+    const r=await fetch('/status',{cache:'no-store'});
+    if(!r.ok){conn.textContent='Disconnected';return;}
+    const s=await r.json();
+    conn.textContent=s.active?'Live ●':'Idle';
+    document.getElementById('message').textContent=s.message||'';
+    const bar=document.getElementById('bar');
+    if(s.active||s.phase==='complete'){
+      bar.hidden=false;
+      if(typeof s.percent==='number'&&s.percent>=0){bar.value=s.percent;}
+      else{bar.removeAttribute('value');}
+    }else{bar.hidden=true;}
+    document.getElementById('progress').textContent=s.progress?('Progress: '+s.progress):'';
+    document.getElementById('transferred').textContent=s.transferred?('Data: '+s.transferred):'';
+    document.getElementById('speed').textContent=s.speed?('Speed: '+s.speed):'';
+    document.getElementById('eta').textContent=s.eta?('ETA: '+s.eta):'';
+    document.getElementById('peers').textContent=s.peers?('Peers: '+s.peers):'';
+    document.getElementById('elapsed').textContent=fmtDur(s.elapsed_sec);
+    document.getElementById('filename').textContent=s.filename?('File: '+s.filename):'';
+    document.getElementById('folder').textContent=s.folder?('Folder: /Audiobooks/'+s.folder):'';
+    document.getElementById('events').textContent=Array.isArray(s.events)?s.events.join('\n'):'';
+    document.getElementById('cancel').hidden=!s.active;
+  }catch(e){conn.textContent='Reconnecting…';}
+}
+refresh();setInterval(refresh,1500);
+</script>{{else}}<form method="post"><label for="pin">Enter the code displayed on your Kindle</label><input id="pin" name="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" required><button>Connect</button></form>{{end}}</body></html>`))
 
 func run() error {
 	var r Receiver
@@ -423,7 +729,7 @@ func run() error {
 	r.session = hex.EncodeToString(secret[:32])
 	r.csrf = hex.EncodeToString(secret[32:])
 	r.lastUse = time.Now()
-	r.state = State{PID: os.Getpid(), URL: "http://" + r.host, PIN: fmt.Sprintf("%04d", pin.Int64()), Message: "Ready for a link."}
+	r.state = State{PID: os.Getpid(), URL: "http://" + r.host, PIN: fmt.Sprintf("%04d", pin.Int64()), Phase: "idle", Percent: -1, Message: "Ready for a link."}
 	if err = writeState(r.stateDir, r.state); err != nil {
 		return err
 	}

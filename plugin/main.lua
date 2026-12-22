@@ -57,11 +57,28 @@ end
 function Downloader:showStatus(attempt)
     local state = readState()
     if isRunning(state) and state.url and state.pin then
-        local message = "Open on your phone or laptop:\n" .. state.url .. "\nCode: " .. state.pin .. "\n" .. (state.message or "Ready")
+        local lines = {
+            "Open on your phone or laptop:",
+            state.url,
+            "Code: " .. state.pin,
+            state.message or "Ready",
+        }
+        local details = {}
+        if state.progress and state.progress ~= "" then table.insert(details, state.progress) end
+        if state.transferred and state.transferred ~= "" then table.insert(details, state.transferred) end
+        if state.speed and state.speed ~= "" then table.insert(details, state.speed) end
+        if state.eta and state.eta ~= "" then table.insert(details, "ETA " .. state.eta) end
+        if #details > 0 then table.insert(lines, table.concat(details, " • ")) end
+        if state.peers and state.peers ~= "" then table.insert(lines, "Peers: " .. state.peers) end
+        if state.filename and state.filename ~= "" then table.insert(lines, "File: " .. state.filename) end
         local dialog
         dialog = ButtonDialog:new({
-            title = message,
+            title = table.concat(lines, "\n"),
             buttons = {
+                {{ text = "Refresh status", callback = function()
+                    UIManager:close(dialog)
+                    self:showStatus()
+                end }},
                 {{ text = "Scan QR code", callback = function()
                     local size = Screen:scaleBySize(360)
                     UIManager:show(QRMessage:new({ text = state.url, width = size, height = size }))
