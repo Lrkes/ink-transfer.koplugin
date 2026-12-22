@@ -62,6 +62,7 @@ type Receiver struct {
 	host, session, csrf              string
 	mu                               sync.Mutex
 	state                            State
+	lastLink, lastLabel              string
 	lastUse                          time.Time
 	failedLogins                     int
 	blockedUntil                     time.Time
@@ -412,6 +413,8 @@ func (r *Receiver) start(link, label string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
 	r.jobDone = make(chan struct{})
+	r.lastLink = link
+	r.lastLabel = label
 	r.state.Active = true
 	r.state.Phase = "starting"
 	if isMagnet {
@@ -559,6 +562,9 @@ func (r *Receiver) handle(w http.ResponseWriter, q *http.Request) {
 		}
 		r.touch()
 		s := r.snapshot()
+		r.mu.Lock()
+		canRetry := !s.Active && r.lastLink != "" && (s.Phase == "error" || s.Phase == "stopped")
+		r.mu.Unlock()
 		var elapsed int64
 		if s.StartedAt > 0 {
 			if s.Active {
@@ -586,6 +592,7 @@ func (r *Receiver) handle(w http.ResponseWriter, q *http.Request) {
 			"updated_at":  s.UpdatedAt,
 			"events":      s.Events,
 			"active":      s.Active,
+			"can_retry":   canRetry,
 		})
 		return
 	}
@@ -639,6 +646,15 @@ func (r *Receiver) handle(w http.ResponseWriter, q *http.Request) {
 				if err != nil {
 					alert = err.Error()
 				}
+			case "retry":
+				r.mu.Lock()
+				link, label := r.lastLink, r.lastLabel
+				r.mu.Unlock()
+				if link == "" {
+					alert = "No previous download to resume."
+				} else if err := r.start(link, label); err != nil {
+					alert = err.Error()
+				}
 			case "cancel":
 				r.mu.Lock()
 				if r.cancel != nil {
@@ -656,13 +672,17 @@ func (r *Receiver) handle(w http.ResponseWriter, q *http.Request) {
 	if authed {
 		r.touch()
 	}
+	s := r.snapshot()
+	r.mu.Lock()
+	canRetry := !s.Active && r.lastLink != "" && (s.Phase == "error" || s.Phase == "stopped")
+	r.mu.Unlock()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = page.Execute(w, map[string]any{"Authorized": authed, "Alert": alert, "State": r.snapshot(), "CSRF": r.csrf})
+	_ = page.Execute(w, map[string]any{"Authorized": authed, "Alert": alert, "State": s, "CanRetry": canRetry, "CSRF": r.csrf})
 }
 
 var page = template.Must(template.New("page").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ink Transfer</title><style>
 :root{color-scheme:light dark;font:16px system-ui;--accent:#2563eb;--ok:#16a34a;--err:#dc2626;--border:#8886}body{max-width:34rem;margin:1.5rem auto;padding:0 1rem}h1{font-size:1.5rem;margin:.2rem 0 1rem}label{display:block;margin:1rem 0 .35rem;font-weight:500}.field-head{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem}.mini{width:auto;margin:0;padding:.2rem .55rem;font-size:.82rem;font-weight:500;border-radius:.35rem}textarea,input,button{box-sizing:border-box;font:inherit;width:100%;padding:.8rem;border:1px solid var(--border);border-radius:.5rem}textarea:focus,input:focus{outline:2px solid var(--accent);outline-offset:1px}textarea{resize:vertical;min-height:4.5rem}button{margin:.9rem 0;font-weight:600;cursor:pointer}button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}button.danger{border-color:var(--err);color:var(--err);background:transparent}button:disabled{opacity:.55;cursor:not-allowed}section{border:1px solid var(--border);border-radius:.6rem;padding:1rem;margin:1rem 0}section.phase-complete{border-color:var(--ok)}section.phase-error{border-color:var(--err)}small{display:block;line-height:1.45;opacity:.8}.alert{font-weight:600;color:var(--err)}.row{display:flex;justify-content:space-between;align-items:center;gap:.5rem}.live{font-size:.82rem;opacity:.85;white-space:nowrap}progress{width:100%;height:.85rem;margin:.6rem 0}progress::-webkit-progress-value{background:var(--accent)}progress::-moz-progress-bar{background:var(--accent)}.stats{display:grid;grid-template-columns:1fr 1fr;gap:.35rem .8rem;font-size:.92rem;margin:.5rem 0}.stats div:empty{display:none}.meta{font-size:.86rem;opacity:.85;word-break:break-word;margin:.25rem 0}.log{font:12px/1.45 ui-monospace,monospace;margin:.7rem 0 0;padding:.5rem .65rem;border-top:1px solid var(--border);white-space:pre-wrap;word-break:break-word;opacity:.88}.log:empty{display:none}.pin-input{font-size:1.5rem;letter-spacing:.35em;text-align:center}
-</style></head><body><h1>Ink Transfer</h1>{{if .Alert}}<p class="alert" role="alert">{{.Alert}}</p>{{end}}{{if .Authorized}}<section id="status-card" aria-live="polite"><div class="row"><strong id="message">{{.State.Message}}</strong><span class="live" id="conn">Live</span></div><progress id="bar" max="100" {{if not .State.Active}}hidden{{end}}></progress><div class="stats"><div id="progress">{{.State.Progress}}</div><div id="speed">{{.State.Speed}}</div><div id="transferred">{{.State.Transferred}}</div><div id="eta">{{.State.ETA}}</div><div id="peers">{{.State.Peers}}</div><div id="elapsed"></div></div><div class="meta" id="filename">{{.State.Filename}}</div><div class="meta" id="folder">{{.State.Folder}}</div><div class="log" id="events"></div><form method="post" id="cancel" {{if not .State.Active}}hidden{{end}}><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="danger" name="action" value="cancel">Stop download</button></form></section><form method="post" id="dl-form"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="download"><div class="field-head"><label for="link">Magnet link, info hash, or download URL</label><button type="button" class="mini" id="clear-btn" hidden>Clear</button></div><textarea id="link" name="link" required placeholder="Paste link or info hash, then press Enter" spellcheck="false" autocapitalize="off" enterkeyhint="go" {{if not .State.Active}}autofocus{{end}}></textarea><label for="label">Audiobook name (optional)</label><input id="label" name="label" maxlength="64" placeholder="Auto-filled from link if available" enterkeyhint="go"><button type="submit" id="submit-btn" class="primary" {{if .State.Active}}disabled{{end}}>Download on Kindle</button></form><small>Tip: press Enter to start. Destination: /Audiobooks on the Kindle. Use files you have permission to download.</small><script>
+</style></head><body><h1>Ink Transfer</h1>{{if .Alert}}<p class="alert" role="alert">{{.Alert}}</p>{{end}}{{if .Authorized}}<section id="status-card" aria-live="polite"><div class="row"><strong id="message">{{.State.Message}}</strong><span class="live" id="conn">Live</span></div><progress id="bar" max="100" {{if not .State.Active}}hidden{{end}}></progress><div class="stats"><div id="progress">{{.State.Progress}}</div><div id="speed">{{.State.Speed}}</div><div id="transferred">{{.State.Transferred}}</div><div id="eta">{{.State.ETA}}</div><div id="peers">{{.State.Peers}}</div><div id="elapsed"></div></div><div class="meta" id="filename">{{.State.Filename}}</div><div class="meta" id="folder">{{.State.Folder}}</div><div class="log" id="events"></div><form method="post" id="retry" {{if not .CanRetry}}hidden{{end}}><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="primary" name="action" value="retry">Retry / Resume download</button></form><form method="post" id="cancel" {{if not .State.Active}}hidden{{end}}><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="danger" name="action" value="cancel">Stop download</button></form></section><form method="post" id="dl-form"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="download"><div class="field-head"><label for="link">Magnet link, info hash, or download URL</label><button type="button" class="mini" id="clear-btn" hidden>Clear</button></div><textarea id="link" name="link" required placeholder="Paste link or info hash, then press Enter" spellcheck="false" autocapitalize="off" enterkeyhint="go" {{if not .State.Active}}autofocus{{end}}></textarea><label for="label">Audiobook name (optional)</label><input id="label" name="label" maxlength="64" placeholder="Auto-filled from link if available" enterkeyhint="go"><button type="submit" id="submit-btn" class="primary" {{if .State.Active}}disabled{{end}}>Download on Kindle</button></form><small>Tip: press Enter to start. Destination: /Audiobooks on the Kindle. Use files you have permission to download.</small><script>
 const dlForm=document.getElementById('dl-form'),linkEl=document.getElementById('link'),labelEl=document.getElementById('label'),submitBtn=document.getElementById('submit-btn'),clearBtn=document.getElementById('clear-btn'),card=document.getElementById('status-card');
 let activeJob={{if .State.Active}}true{{else}}false{{end}};
 function suggestName(v){
@@ -731,6 +751,7 @@ async function refresh(){
     document.getElementById('filename').textContent=s.filename?('File: '+s.filename):'';
     document.getElementById('folder').textContent=s.folder?('Folder: /Audiobooks/'+s.folder):'';
     document.getElementById('events').textContent=Array.isArray(s.events)?s.events.join('\n'):'';
+    document.getElementById('retry').hidden=!s.can_retry;
     document.getElementById('cancel').hidden=!s.active;
     submitBtn.disabled=s.active;
     submitBtn.textContent=s.active?'Download in progress…':'Download on Kindle';
@@ -745,6 +766,20 @@ pi.addEventListener('input',()=>{
   if(pi.value.length===4){pb.disabled=true;pb.textContent='Connecting…';pf.submit();}
 });
 </script>{{end}}</body></html>`))
+
+func pokeKindleKeepalive() {
+	lipc := "/usr/bin/lipc-set-prop"
+	if _, err := os.Stat(lipc); err != nil {
+		var err2 error
+		lipc, err2 = exec.LookPath("lipc-set-prop")
+		if err2 != nil {
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, lipc, "com.lab126.powerd", "touchScreenSaverTimeout", "1").Run()
+}
 
 func run() error {
 	var r Receiver
@@ -831,6 +866,7 @@ func run() error {
 	go func() { serveErr <- server.Serve(ln) }()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	var lastKeepalive time.Time
 	var result error
 loop:
 	for {
@@ -847,11 +883,16 @@ loop:
 				break loop
 			}
 			r.mu.Lock()
-			idle := !r.state.Active && time.Since(r.lastUse) > 20*time.Minute
-			if r.state.Active && freeBytes(r.downloadDir) < reserveBytes && r.cancel != nil {
+			active := r.state.Active
+			idle := !active && time.Since(r.lastUse) > 20*time.Minute
+			if active && freeBytes(r.downloadDir) < reserveBytes && r.cancel != nil {
 				r.cancel()
 			}
 			r.mu.Unlock()
+			if kindleFirewall && active && time.Since(lastKeepalive) >= 60*time.Second {
+				lastKeepalive = time.Now()
+				go pokeKindleKeepalive()
+			}
 			if idle {
 				break loop
 			}

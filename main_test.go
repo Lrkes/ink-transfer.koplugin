@@ -71,6 +71,12 @@ func TestOpaqueOriginCanPairButActionsRequireCSRF(t *testing.T) {
 	if res := submit("null", url.Values{"action": {"cancel"}, "csrf": {r.csrf}}, cookie); res.Code != http.StatusSeeOther {
 		t.Fatalf("valid same-session action rejected: %d", res.Code)
 	}
+	if res := submit("null", url.Values{"action": {"retry"}}, cookie); res.Code != http.StatusForbidden {
+		t.Fatal("retry without CSRF token accepted")
+	}
+	if res := submit("null", url.Values{"action": {"retry"}, "csrf": {r.csrf}}, cookie); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "No previous download to resume.") {
+		t.Fatalf("expected helpful retry alert with no previous job, got %d", res.Code)
+	}
 }
 
 func TestParseAriaLineFeedbackAndRedaction(t *testing.T) {
