@@ -414,20 +414,24 @@ func (r *Receiver) start(link, label string) error {
 	return nil
 }
 
-func (r *Receiver) download(ctx context.Context, link, folder string, isMagnet bool, done chan struct{}) {
-	defer close(done)
-	args := []string{
+func (r *Receiver) aria2Args(folder string) []string {
+	return []string{
 		"--no-conf=true", "--dir=" + folder, "--input-file=-",
 		"--ca-certificate=" + r.ca, "--check-certificate=true",
 		"--continue=true", "--allow-overwrite=false", "--auto-file-renaming=false",
 		"--file-allocation=none", "--disk-cache=8M", "--max-concurrent-downloads=1",
 		"--max-connection-per-server=2", "--split=2", "--min-split-size=4M",
 		"--seed-time=0", "--bt-max-peers=24", "--bt-enable-lpd=false", "--bt-stop-timeout=300",
-		"--enable-dht=true", "--dht-file-path=" + filepath.Join(r.stateDir, "dht.dat"),
+		"--enable-dht=true", "--dht-entry-point=dht.transmissionbt.com:6881",
+		"--dht-file-path=" + filepath.Join(r.stateDir, "dht.dat"),
 		"--enable-dht6=false", "--parameterized-uri=false",
 		"--console-log-level=notice", "--summary-interval=2", "--show-console-readout=false", "--enable-color=false",
 	}
-	cmd := exec.CommandContext(ctx, r.aria2, args...)
+}
+
+func (r *Receiver) download(ctx context.Context, link, folder string, isMagnet bool, done chan struct{}) {
+	defer close(done)
+	cmd := exec.CommandContext(ctx, r.aria2, r.aria2Args(folder)...)
 	cmd.Stdin = strings.NewReader(link + "\n")
 	out, err := cmd.StdoutPipe()
 	var lastErr string
@@ -468,9 +472,12 @@ func (r *Receiver) download(ctx context.Context, link, folder string, isMagnet b
 		r.state.ETA = ""
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			if lastErr != "" {
+			switch {
+			case lastErr != "":
 				r.state.Message = fmt.Sprintf("Download failed (code %d): %s", exit.ExitCode(), lastErr)
-			} else {
+			case exit.ExitCode() == 7:
+				r.state.Message = "Download timed out with no active peers (aria2 exit code 7). Try a link with active seeders/trackers or check Wi-Fi."
+			default:
 				r.state.Message = fmt.Sprintf("Download failed (aria2 exit code %d). Check the link, peers, and Wi-Fi.", exit.ExitCode())
 			}
 		} else {

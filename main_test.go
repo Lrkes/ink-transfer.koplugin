@@ -120,3 +120,12 @@ func TestParseAriaLineChunkedHTTP(t *testing.T) {
 		t.Fatalf("unexpected chunked HTTP state: %+v", s)
 	}
 }
+
+func TestAria2ArgsIncludeDHTBootstrap(t *testing.T) {
+	r := &Receiver{stateDir: "/tmp/state", ca: "/tmp/ca.crt"}
+	args := r.aria2Args("/tmp/out")
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--dht-entry-point=dht.transmissionbt.com:6881") {
+		t.Fatalf("expected DHT bootstrap entry point in aria2 args, got: %s", joined)
+	}
+}
